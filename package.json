@@ -1,0 +1,9 @@
+{
+  "name": "cloudlab",
+  "version": "2.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "npx concurrently \"npm run dev --prefix src-engine\" \"npm run dev --prefix src-ui\"",
+    "test": "npm test --prefix src-engine"
+  }
+}

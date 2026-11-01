@@ -1,0 +1,170 @@
+# Cloud Lab control plane. Everything it creates for apps lives in lab-* namespaces;
+# the ValidatingAdmissionPolicy below makes that a hard guarantee, not just engine logic.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cloudlab
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cloudlab-engine
+  namespace: cloudlab
+---
+# Cluster-wide verbs the engine needs to create a project namespace and grant itself the tenant role there.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cloudlab-engine
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [get, create, patch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [cloudlab-tenant]
+    verbs: [bind]
+  # Read-only, to refuse custom domains another workload already routes.
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cloudlab-engine
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cloudlab-engine }
+subjects: [{ kind: ServiceAccount, name: cloudlab-engine, namespace: cloudlab }]
+---
+# Bound per lab-<project> namespace by the engine (RoleBinding), never cluster-wide.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cloudlab-tenant
+rules:
+  - apiGroups: [""]
+    resources: [secrets, services, resourcequotas]
+    verbs: [get, list, create, patch, update, delete]
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, create, patch, update, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, create, patch, update, delete]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cloudlab-lab-namespaces-only
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: ["*/*"] # all resources and subresources
+        scope: "*"
+  matchConditions:
+    - name: is-cloudlab-engine
+      expression: request.userInfo.username == "system:serviceaccount:cloudlab:cloudlab-engine"
+  validations:
+    - expression: >-
+        request.namespace.startsWith("lab-") ||
+        (request.resource.resource == "namespaces" && request.name.startsWith("lab-"))
+      message: the Cloud Lab engine may only write inside lab-* namespaces
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cloudlab-lab-namespaces-only
+spec:
+  policyName: cloudlab-lab-namespaces-only
+  validationActions: [Deny]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudlab-engine
+  namespace: cloudlab
+spec:
+  replicas: 1 # SQLite: single writer
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: cloudlab-engine } }
+  template:
+    metadata:
+      labels: { app: cloudlab-engine }
+    spec:
+      serviceAccountName: cloudlab-engine
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        supplementalGroups: [0] # buildkitd.sock is root:root 0660
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: engine
+          image: localhost:5000/cloudlab/engine:IMAGE_TAG
+          ports: [{ containerPort: 14000 }]
+          env:
+            - { name: LAB_DOMAIN, value: lab.convobox.in }
+            - { name: RESERVED_DOMAINS, value: convobox.in }
+            - { name: NODE_IP, value: 201.18.206.78 }
+            - { name: CLUSTER_ISSUER, value: letsencrypt-prod }
+            - { name: BUILDKIT_HOST, value: "unix:///run/buildkit-cloudlab/buildkitd.sock" } # isolated builder, see deploy/builder
+            - { name: NODE_EXTRA_CA_CERTS, value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
+          envFrom:
+            - secretRef: { name: cloudlab-secrets } # CLOUDLAB_MASTER_KEY, ADMIN_PASSWORD, optional GITHUB_TOKEN
+          readinessProbe:
+            httpGet: { path: /api/health, port: 14000 }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: buildkit, mountPath: /run/buildkit-cloudlab }
+      volumes:
+        - name: data
+          hostPath: { path: /srv/cloudlab, type: Directory }
+        - name: buildkit
+          hostPath: { path: /run/buildkit-cloudlab, type: Directory }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cloudlab-engine
+  namespace: cloudlab
+spec:
+  selector: { app: cloudlab-engine }
+  ports: [{ port: 80, targetPort: 14000 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cloudlab-console
+  namespace: cloudlab
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    ingress.kubernetes.io/force-ssl-redirect: "true"
+spec:
+  ingressClassName: contour
+  tls: [{ hosts: [console.lab.convobox.in], secretName: cloudlab-console-tls }]
+  rules:
+    - host: console.lab.convobox.in
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: cloudlab-engine, port: { number: 80 } } }

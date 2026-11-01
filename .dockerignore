@@ -1,0 +1,7 @@
+**/node_modules
+**/dist
+src-engine/data
+src-engine/dev.env
+src-engine/workspaces
+Docs
+.claude

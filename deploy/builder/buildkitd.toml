@@ -1,0 +1,18 @@
+# Cloud Lab's own buildkitd. Separate from ConvoBox's /etc/buildkit; RUN steps get a bridged network
+# namespace (not the host's), and cloudlab-build-fw stops that bridge from reaching the host or private ranges.
+root = "/var/lib/buildkit-cloudlab"
+
+[worker.oci]
+  enabled = true
+  networkMode = "bridge"
+  cniBinaryPath = "/var/lib/rancher/k3s/data/current/bin" # k3s ships bridge/host-local/loopback/firewall
+  bridgeName = "cloudlab-bk0"
+  bridgeSubnet = "10.88.0.0/16"
+  gc = true
+  gckeepstorage = "20GB"
+
+[worker.containerd]
+  enabled = false
+
+[registry."localhost:5000"]
+  http = true

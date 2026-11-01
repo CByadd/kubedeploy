@@ -1,0 +1,15 @@
+[Unit]
+Description=BuildKit for Cloud Lab (bridged, firewalled)
+After=network-online.target k3s.service
+
+[Service]
+ExecStartPre=/usr/local/sbin/cloudlab-build-fw
+ExecStart=/usr/local/bin/buildkitd --config /etc/buildkit-cloudlab/buildkitd.toml --addr unix:///run/buildkit-cloudlab/buildkitd.sock
+Restart=always
+Nice=10
+CPUWeight=30
+CPUQuota=400%
+MemoryMax=8G
+
+[Install]
+WantedBy=multi-user.target
