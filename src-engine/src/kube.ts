@@ -9,6 +9,8 @@ export interface Kube {
   patch(path: string, body: any): Promise<any>;
   del(path: string): Promise<void>;
   text(path: string): Promise<string>;
+  /** Streaming GET (e.g. pod logs with follow=true); abort via the signal. */
+  stream(path: string, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>>;
 }
 
 const KINDS: Record<string, [prefix: string, plural: string, namespaced: boolean]> = {
@@ -35,11 +37,12 @@ export function kubeClient(env: NodeJS.ProcessEnv = process.env): Kube {
   // Re-read per request: projected service-account tokens rotate.
   const token = () => env.KUBE_TOKEN ?? fs.readFileSync(`${saDir}/token`, 'utf8').trim();
 
-  async function call(method: string, path: string, body?: string, contentType?: string) {
+  async function call(method: string, path: string, body?: string, contentType?: string, signal?: AbortSignal) {
     const res = await fetch(server + path, {
       method,
       headers: { authorization: `Bearer ${token()}`, ...(contentType ? { 'content-type': contentType } : {}) },
       body,
+      signal,
     });
     return res;
   }
@@ -74,6 +77,11 @@ export function kubeClient(env: NodeJS.ProcessEnv = process.env): Kube {
       const res = await call('GET', path);
       if (!res.ok) await fail(res, `get ${path}`);
       return res.text();
+    },
+    async stream(path, signal) {
+      const res = await call('GET', path, undefined, undefined, signal);
+      if (!res.ok || !res.body) await fail(res, `stream ${path}`);
+      return res.body as unknown as AsyncIterable<Uint8Array>;
     },
   };
 }

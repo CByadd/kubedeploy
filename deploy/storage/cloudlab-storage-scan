@@ -1,0 +1,20 @@
+#!/bin/sh
+# Measures (read-only) how much disk each data area uses and writes /srv/cloudlab/storage.json
+# for the Cloud Lab Storage page. Run by cloudlab-storage-scan.timer at idle I/O priority.
+set -eu
+OUT=/srv/cloudlab/storage.json
+TMP="$OUT.tmp"
+{
+  printf '{"generatedAt":%s,"dirs":[' "$(date +%s)"
+  sep=
+  for d in /srv/seaweed /var/lib/postgresql /srv/backup /var/lib/rancher/k3s/agent/containerd /var/lib/buildkit \
+           /var/lib/buildkit-cloudlab /srv/registry /var/log /srv/restore /srv/build /srv/cloudlab; do
+    [ -d "$d" ] || continue
+    b=$(du -sxb "$d" 2>/dev/null | cut -f1)
+    printf '%s{"path":"%s","bytes":%s}' "$sep" "$d" "${b:-0}"
+    sep=,
+  done
+  printf ']}\n'
+} > "$TMP"
+chown 1000:1000 "$TMP"
+mv "$TMP" "$OUT"

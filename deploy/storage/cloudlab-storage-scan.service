@@ -1,0 +1,8 @@
+[Unit]
+Description=Cloud Lab storage usage scan (read-only du)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cloudlab-storage-scan
+Nice=19
+IOSchedulingClass=idle

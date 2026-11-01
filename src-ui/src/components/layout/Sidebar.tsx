@@ -1,4 +1,5 @@
-import { type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { api, type HealthResponse } from '../../api';
 import {
   LayoutDashboard,
   FolderGit2,
@@ -43,6 +44,10 @@ export function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   const { theme, toggleTheme } = useTheme();
+  const [version, setVersion] = useState('');
+  useEffect(() => {
+    api<HealthResponse>('/health').then(h => setVersion(h.version)).catch(() => {});
+  }, []);
 
   const isNavActive = (id: MainNavPage) => {
     if (id === 'projects') return currentView.page === 'projects' || currentView.page === 'project';
@@ -246,7 +251,7 @@ export function Sidebar({
                   {username}
                 </div>
                 <div className="text-[10px] text-[#71717a] font-mono leading-none">
-                  Cluster Admin
+                  Cloud Lab {version}
                 </div>
               </div>
             </div>

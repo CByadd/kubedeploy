@@ -78,10 +78,52 @@ spec:
     - name: is-cloudlab-engine
       expression: request.userInfo.username == "system:serviceaccount:cloudlab:cloudlab-engine"
   validations:
+    # In convobox-prod the only writes allowed are a scale, or a deployment update that leaves the pod spec,
+    # pod labels, replicas, selector and strategy untouched (i.e. `rollout restart`). Helm keeps ownership.
     - expression: >-
         request.namespace.startsWith("lab-") ||
-        (request.resource.resource == "namespaces" && request.name.startsWith("lab-"))
-      message: the Cloud Lab engine may only write inside lab-* namespaces
+        (request.resource.resource == "namespaces" && request.name.startsWith("lab-")) ||
+        (request.namespace == "convobox-prod" && request.operation == "UPDATE" &&
+         request.resource.group == "apps" && request.resource.resource == "deployments" &&
+         ((has(request.subResource) && request.subResource == "scale") ||
+          ((!has(request.subResource) || request.subResource == "") &&
+           object.spec.template.spec == oldObject.spec.template.spec &&
+           object.spec.template.metadata.labels == oldObject.spec.template.metadata.labels &&
+           object.spec.replicas == oldObject.spec.replicas &&
+           object.spec.selector == oldObject.spec.selector &&
+           object.spec.strategy == oldObject.spec.strategy)))
+      message: the Cloud Lab engine may only write inside lab-* namespaces, or restart/scale ConvoBox deployments
+---
+# ConvoBox: monitor + restart/scale only. No secrets/configmaps; the policy above blocks image or spec changes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cloudlab-convobox-operator
+  namespace: convobox-prod
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, patch]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [get, patch]
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloudlab-convobox-operator
+  namespace: convobox-prod
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: cloudlab-convobox-operator }
+subjects: [{ kind: ServiceAccount, name: cloudlab-engine, namespace: cloudlab }]
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -105,6 +147,10 @@ spec:
       labels: { app: cloudlab-engine }
     spec:
       serviceAccountName: cloudlab-engine
+      # Host network so the engine can read Netdata on 127.0.0.1:19999 without changing Netdata's config.
+      # Port 14000 stays private: ufw only admits 22/80/443 from outside.
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000
@@ -121,6 +167,7 @@ spec:
             - { name: CLUSTER_ISSUER, value: letsencrypt-prod }
             - { name: BUILDKIT_HOST, value: "unix:///run/buildkit-cloudlab/buildkitd.sock" } # isolated builder, see deploy/builder
             - { name: NODE_EXTRA_CA_CERTS, value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
+            - { name: CLOUDLAB_VERSION, value: IMAGE_TAG }
           envFrom:
             - secretRef: { name: cloudlab-secrets } # CLOUDLAB_MASTER_KEY, ADMIN_PASSWORD, optional GITHUB_TOKEN
           readinessProbe:
@@ -158,6 +205,8 @@ metadata:
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
     ingress.kubernetes.io/force-ssl-redirect: "true"
+    # Live log / build log streams are long-lived responses; Envoy's default 15s response timeout would cut them.
+    projectcontour.io/response-timeout: infinity
 spec:
   ingressClassName: contour
   tls: [{ hosts: [console.lab.convobox.in], secretName: cloudlab-console-tls }]

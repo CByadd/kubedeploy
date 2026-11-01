@@ -11,7 +11,8 @@ import { objectPath, type Kube } from './kube';
 import { BuildLogs } from './logs';
 import { domainIngress, domainIngressName, nsName, PROJECT_NAME, RESERVED_NAMES, targetOf } from './manifests';
 import { Pipeline, type Exec } from './pipeline';
-import { netdataFetch, registerOps, type Netdata } from './ops';
+import { streamPodLogs } from './logstream';
+import { cpuQty, memQty, netdataFetch, registerOps, type Netdata } from './ops';
 
 declare module 'fastify' {
   interface FastifyRequest { rawBody?: Buffer }
@@ -197,7 +198,7 @@ export function buildApp(o: { cfg: Config; db: Db; kube: Kube; exec: Exec; sleep
     if (d.status === 'ready' || d.status === 'failed') return done();
     logs.on(`line:${id}`, onLine);
     logs.once(`end:${id}`, onEnd);
-    req.raw.on('close', cleanup);
+    res.on('close', cleanup);
   });
 
   app.get('/api/projects/:id/runtime-logs', async (req, reply) => {
@@ -212,13 +213,26 @@ export function buildApp(o: { cfg: Config; db: Db; kube: Kube; exec: Exec; sleep
     return { pod, logs: await kube.text(`/api/v1/namespaces/${ns}/pods/${pod}/log?tailLines=300&timestamps=true`).catch(e => e.message) };
   });
 
+  app.get('/api/projects/:id/logs/stream', async (req, reply) => {
+    const p = getProject((req.params as any).id);
+    if (!p) return notFound(reply);
+    const branch = String((req.query as any).branch ?? '');
+    const name = branch ? targetOf(cfg, p.id, 'preview', branch).name : 'web';
+    const namespace = nsName(p.id);
+    await streamPodLogs(req, reply, {
+      kube, namespace,
+      listPods: async () => ((await kube.get(`/api/v1/namespaces/${namespace}/pods?labelSelector=app%3D${name}`))?.items ?? [])
+        .map((i: any) => i.metadata.name),
+    });
+  });
+
   app.get('/api/projects/:id/metrics', async (req, reply) => {
     const p = getProject((req.params as any).id);
     if (!p) return notFound(reply);
     const m = await kube.get(`/apis/metrics.k8s.io/v1beta1/namespaces/${nsName(p.id)}/pods`).catch(() => null);
     return (m?.items ?? []).map((i: any) => ({
       pod: i.metadata.name, app: i.metadata.labels?.app,
-      cpu: i.containers?.[0]?.usage?.cpu, memory: i.containers?.[0]?.usage?.memory,
+      cpu: cpuQty(i.containers?.[0]?.usage?.cpu), memory: memQty(i.containers?.[0]?.usage?.memory),
     }));
   });
 

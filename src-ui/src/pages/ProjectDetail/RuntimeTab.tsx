@@ -4,7 +4,8 @@ import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Select } from '../../components/ui/Input';
 import { useToast } from '../../context/ToastContext';
-import { RefreshCw, Terminal, Copy, Check, Server } from 'lucide-react';
+import { RefreshCw, Terminal, Copy, Check, Server, Radio } from 'lucide-react';
+import { LiveLogModal } from '../../components/terminal/LiveLogModal';
 
 interface RuntimeTabProps {
   project: ProjectDetail;
@@ -17,6 +18,7 @@ export function RuntimeTab({ project }: RuntimeTabProps) {
   const [metrics, setMetrics] = useState<{ pod: string; cpu?: string; memory?: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [live, setLive] = useState(false);
   const toast = useToast();
 
   const loadRuntime = useCallback(async () => {
@@ -77,6 +79,10 @@ export function RuntimeTab({ project }: RuntimeTabProps) {
             Refresh
           </Button>
 
+          <Button variant="primary" size="sm" onClick={() => setLive(true)} icon={<Radio size={12} />}>
+            Live tail
+          </Button>
+
           {data?.pod && (
             <span className="font-mono text-xs text-[#777777] hidden md:inline">
               Pod: <code className="text-[#ededed]">{data.pod}</code>
@@ -135,6 +141,14 @@ export function RuntimeTab({ project }: RuntimeTabProps) {
           )}
         </pre>
       </Card>
+
+      {live && (
+        <LiveLogModal
+          title={`Live logs: ${project.id} · ${selectedBranch ? `preview ${selectedBranch}` : 'production'}`}
+          url={`/api/projects/${project.id}/logs/stream?branch=${encodeURIComponent(selectedBranch)}`}
+          onClose={() => setLive(false)}
+        />
+      )}
     </div>
   );
 }

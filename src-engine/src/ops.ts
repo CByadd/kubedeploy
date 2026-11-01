@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from './config';
 import type { Kube } from './kube';
+import { streamPodLogs } from './logstream';
 
 export type Netdata = (apiPath: string) => Promise<any>;
 
@@ -30,7 +31,14 @@ export const STORAGE_LABELS: Record<string, string> = {
   '/srv/cloudlab': 'Cloud Lab data',
 };
 
-const quantity = (q?: string) => q ?? null;
+const UNITS: Record<string, number> = { n: 1e-9, u: 1e-6, m: 1e-3, '': 1, k: 1e3, K: 1e3, M: 1e6, G: 1e9, Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3 };
+const parseQty = (q?: string) => {
+  const m = q?.match(/^([\d.]+)([a-zA-Z]*)$/);
+  return m && m[2] in UNITS ? Number(m[1]) * UNITS[m[2]] : null;
+};
+/** metrics-server reports e.g. "509093n" / "301280Ki"; show "1m"-style millicores and MiB. */
+export const cpuQty = (q?: string) => { const v = parseQty(q); return v === null ? null : `${Math.round(v * 1000)}m`; };
+export const memQty = (q?: string) => { const v = parseQty(q); return v === null ? null : `${Math.round(v / 1024 ** 2)}Mi`; };
 const matches = (labels: Record<string, string> = {}, sel: Record<string, string> = {}) =>
   Object.entries(sel).every(([k, v]) => labels[k] === v);
 
@@ -63,14 +71,16 @@ export function registerOps(app: FastifyInstance, o: { cfg: Config; kube: Kube; 
         helmRelease: d.metadata.annotations?.['meta.helm.sh/release-name'] ?? null,
         updatedAt: progressing?.lastUpdateTime ?? d.metadata.creationTimestamp,
         hosts: [...new Set(hosts)],
-        pods: (pods?.items ?? []).filter((p: any) => matches(p.metadata.labels, d.spec.selector?.matchLabels)).map((p: any) => ({
+        // Owner ReplicaSet is "<deployment>-<pod-template-hash>"; a label selector alone also catches e.g. cbserver-worker pods.
+        pods: (pods?.items ?? []).filter((p: any) => matches(p.metadata.labels, d.spec.selector?.matchLabels)
+          && (p.metadata.ownerReferences ?? []).some((o: any) => o.kind === 'ReplicaSet' && o.name === `${d.metadata.name}-${p.metadata.labels?.['pod-template-hash']}`)).map((p: any) => ({
           name: p.metadata.name,
           phase: p.status?.phase,
           ready: (p.status?.containerStatuses ?? []).every((c: any) => c.ready),
           restarts: (p.status?.containerStatuses ?? []).reduce((n: number, c: any) => n + (c.restartCount ?? 0), 0),
           startedAt: p.status?.startTime ?? null,
-          cpu: quantity(usage.get(p.metadata.name)?.cpu),
-          memory: quantity(usage.get(p.metadata.name)?.memory),
+          cpu: cpuQty(usage.get(p.metadata.name)?.cpu),
+          memory: memQty(usage.get(p.metadata.name)?.memory),
         })),
       };
     });
@@ -111,6 +121,17 @@ export function registerOps(app: FastifyInstance, o: { cfg: Config; kube: Kube; 
     if (!w.pods.some((p: any) => p.name === pod)) return { pod: null, logs: '' };
     const logs = await kube.text(`/api/v1/namespaces/${ns}/pods/${pod}/log?tailLines=300&timestamps=true`).catch(e => e.message);
     return { pod, logs };
+  });
+
+  // Live tail of all pods of a workload (or ?pod=one), as server-sent events.
+  app.get('/api/convobox/:name/logs/stream', async (req, reply) => {
+    const w = await findWorkload((req.params as any).name);
+    if (!w) return reply.code(404).send({ error: 'Workload not found' });
+    const only = (req.query as any).pod ? String((req.query as any).pod) : undefined;
+    await streamPodLogs(req, reply, {
+      kube, namespace: ns, only,
+      listPods: async () => ((await findWorkload(w.name))?.pods ?? []).map((p: any) => p.name),
+    });
   });
 
   app.get('/api/server/metrics', async (req, reply) => {

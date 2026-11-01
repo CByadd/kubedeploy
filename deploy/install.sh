@@ -29,6 +29,13 @@ if ! kubectl -n cloudlab get secret cloudlab-secrets >/dev/null 2>&1; then
   echo "admin password saved to /root/cloudlab-admin-password (root-only)"
 fi
 
-sed "s#localhost:5000/cloudlab/engine:IMAGE_TAG#${IMAGE}#" "$SRC/deploy/cloudlab.yaml" | kubectl apply -f -
+echo "--- storage scan timer"
+install -m 755 "$SRC/deploy/storage/cloudlab-storage-scan" /usr/local/sbin/cloudlab-storage-scan
+install -m 644 "$SRC/deploy/storage/cloudlab-storage-scan.service" "$SRC/deploy/storage/cloudlab-storage-scan.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now cloudlab-storage-scan.timer
+[ -s /srv/cloudlab/storage.json ] || systemctl start --no-block cloudlab-storage-scan.service
+
+sed "s#IMAGE_TAG#${TAG}#g" "$SRC/deploy/cloudlab.yaml" | kubectl apply -f -
 kubectl -n cloudlab rollout status deploy/cloudlab-engine --timeout=180s
 kubectl -n cloudlab get pods,ingress

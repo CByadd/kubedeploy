@@ -57,12 +57,9 @@ is pointed back at the last good image. The old pods keep serving throughout.
 1. DNS at GoDaddy (`convobox.in` → DNS → Add record):
    **Type `A`, Name `*.lab`, Value `201.18.206.78`, TTL 600.**
    This one record covers `console.lab.convobox.in`, every project and every preview.
-2. From this folder on your PC (the first time, also install the isolated builder:
-   `bash /srv/build/cloudlab/deploy/builder/install-builder.sh` after unpacking):
+2. From this folder on your PC (Git Bash), the first time with `--builder` to also install the isolated buildkitd:
    ```bash
-   tar --exclude=node_modules --exclude=dist --exclude=src-engine/data --exclude=src-engine/workspaces --exclude=src-engine/dev.env -czf /tmp/cloudlab.tgz .
-   scp /tmp/cloudlab.tgz root@201.18.206.78:/srv/build/
-   ssh root@201.18.206.78 'rm -rf /srv/build/cloudlab && mkdir -p /srv/build/cloudlab && tar -xzf /srv/build/cloudlab.tgz -C /srv/build/cloudlab && bash /srv/build/cloudlab/deploy/install.sh v1'
+   bash deploy/update.sh --builder
    ```
 3. The admin password is in `/root/cloudlab-admin-password` (root-only). Sign in at
    `https://console.lab.convobox.in` and change it under Settings.
@@ -78,11 +75,36 @@ is pointed back at the last good image. The old pods keep serving throughout.
 4. **Environment** and **Domains** tabs: changes apply on the next deploy. Domains need an `A` record to `201.18.206.78` first.
 5. Deleting a branch on GitHub deletes its preview.
 
+## ConvoBox, server and storage
+
+- **Workloads** shows the ConvoBox deployments in `convobox-prod` (cbserver, cbserver-worker, cbclient, cbadmin,
+  omnibroker, the `-test` copies). For each: ready replicas, image tag, Helm release, hosts, pods with restarts
+  and live CPU/RAM, and pod logs. **Restart** does a zero-downtime `rollout restart`. **Scale** sets 0-6 replicas.
+  That's all it can do. The Role `cloudlab-convobox-operator` has no access to secrets or configmaps, and the
+  admission policy rejects any change to images, env or pod spec. Deploying new ConvoBox versions stays with Helm.
+  A Helm upgrade resets the replica count to the chart's value.
+- **Monitoring**: CPU, RAM, load, network and disk I/O for 1h / 6h / 24h / 7d, read live from the Netdata that
+  already runs on the VPS. The engine uses host networking to reach `127.0.0.1:19999`, and Netdata's config is untouched.
+- **Storage**: disk used/free, plus a breakdown (SeaweedFS, PostgreSQL, backups, container images, build caches,
+  registry, logs) from `cloudlab-storage-scan.timer`. That timer runs a read-only `du` every 15 min at idle I/O priority.
+
+## Updating Cloud Lab
+
+Change code locally, then from the repo root on your PC:
+
+```bash
+bash deploy/update.sh
+```
+
+It runs the engine tests and dashboard build, uploads the folder, rebuilds the image on the isolated builder,
+and restarts the engine (~1 min; running builds are interrupted). The version shows at the bottom of the sidebar.
+Add `--builder` only when `deploy/builder/` changed.
+
 ## Operations
 
 | Task | Command (on the VPS, `export KUBECONFIG=/etc/rancher/k3s/k3s.yaml`) |
 |---|---|
-| Upgrade Cloud Lab | re-run step 2 with a new tag (`install.sh v2`) |
+| Upgrade Cloud Lab | `bash deploy/update.sh` from your PC |
 | Engine logs | `kubectl -n cloudlab logs deploy/cloudlab-engine` |
 | A project's pods | `kubectl -n lab-<project> get pods,ingress,certificate` |
 | Back up state | `kubectl -n cloudlab exec deploy/cloudlab-engine -- node -e "const s=require('node:sqlite');s.backup(new s.DatabaseSync('/data/cloudlab.db'),'/data/backup.db')"` → `/srv/cloudlab/backup.db`. Keep `CLOUDLAB_MASTER_KEY` from the Secret alongside it, because env vars can't be decrypted without it |

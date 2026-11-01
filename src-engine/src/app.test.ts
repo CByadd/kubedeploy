@@ -26,7 +26,9 @@ function setup(opts: { repoFiles?: Record<string, string> } = {}) {
   const kube: Kube = {
     async apply(obj) { applied.push(obj); return obj; },
     async del(p) { deleted.push(p); },
+    async patch() { return {}; },
     async text() { return ''; },
+    async stream() { return (async function* () {})(); },
     async get(p) {
       if (p === '/apis/networking.k8s.io/v1/ingresses') {
         return { items: [{ metadata: { namespace: 'convobox-prod' }, spec: { rules: [{ host: 'shop.example.org' }] } }] };

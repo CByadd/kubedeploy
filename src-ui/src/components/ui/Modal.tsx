@@ -7,7 +7,7 @@ export interface ModalProps {
   isOpen?: boolean;
   onClose: () => void;
   children: React.ReactNode;
-  maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+  maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | 'screen';
 }
 
 export function Modal({
@@ -34,6 +34,7 @@ export function Modal({
     lg: 'max-w-lg',
     xl: 'max-w-xl',
     '2xl': 'max-w-2xl',
+    screen: 'max-w-[min(1600px,96vw)]', // log viewers and other wide content
   };
 
   return (
