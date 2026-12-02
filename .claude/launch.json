@@ -1,6 +1,0 @@
-{
-  "version": "0.0.1",
-  "configurations": [
-    { "name": "engine", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev", "--prefix", "src-engine"], "port": 14000 }
-  ]
-}
